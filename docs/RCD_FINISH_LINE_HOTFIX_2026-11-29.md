@@ -111,6 +111,19 @@ python tools/make_release.py --tag Windows-Finish-Line --skip-web
 
 提交：`d97cb93 fix(relay): read the finish line on the tape, not just before it`。
 
+### Web
+
+```
+python tools/make_release.py --tag Web-Finish-Line --skip-exe
+```
+
+| 文件 | 大小 | SHA256 |
+| --- | --- | --- |
+| `builds/RCD-Web-Finish-Line-2de214f-web.zip` | 28,639,382 B | `BBED5A74DE38E134055B77891FCC822A09E33B010602A6EDE8FAA2F925B64560` |
+
+文件名里的 hash 是 `2de214f`（发布记录提交），游戏代码仍是 `d97cb93`；Web 导出读的是工作树，两者内容一致。
+ZIP 根目录 8 个文件（`index.html`、`index.js`、`index.wasm`、`index.pck` 等），解压即用。
+
 ## 7. 导出包实测
 
 ZIP 解压到独立目录，启动 exe，用真实键盘事件驱动（窗口焦点被系统悬浮层占用，改用
@@ -125,14 +138,29 @@ ZIP 解压到独立目录，启动 exe，用真实键盘事件驱动（窗口焦
 未在导出包覆盖：窄门（"i"）与翻景旋转——它们在第 5 棚之后才会出现，盲打键盘无法可靠绕过布景到达；
 这两项由第 4 节的真实场景断言覆盖（含 run 级 `_physics_process` 驱动）。
 
+## 7b. Web 导出包实测
+
+用 `msedge` + Playwright（真实键盘事件，窗口在前台）加载本地 `builds/web`：
+
+1. Godot 4.3 启动，`OpenGL ES 3.0 (WebGL 2.0)`，标题页正常渲染。
+2. 回车进片头，`SET 01/07 LINE 1/2`。
+3. 绕开布景后走完全程，HUD 从 `LINE 1/2` 前进到 `LINE 2/2`——**浏览器构建里过线判定确实生效**。
+4. 控制台无脚本错误、无崩溃；只有一条音频流不可采样的既有警告。
+5. 曾把调试打印临时塞进 `relay_run.gd` 单独导出一份诊断包，读到的 `crossed_line` 输入与世界/局部坐标都正确；诊断包用完即弃，发布包仍是干净提交构建。
+
 ## 8. itch
 
 参赛包已替换为 `RCD-Windows-Finish-Line-d97cb93-windows.zip`，设为 Windows 平台下载，
 上一版 `RCD-Windows-Release-Candidate-6532fd1-windows.zip` 保留但隐藏。简介、AI 披露、更新日志沿用
 上一轮内容，未改写。
 
+浏览器构建同样换成 `RCD-Web-Finish-Line-2de214f-web.zip`（upload id `20934601`），勾选“在浏览器中运行”，
+“Run game” 按钮的 iframe 已指向 `html-classic.itch.zone/html/20934601/index.html`。
+原 `RCD-s10-a6a7b66-web.zip`（`20831850`）取消该勾选，退回成普通下载，留作回滚。
+
 ## 9. 尚存问题
 
 1. 导出包未覆盖窄门与翻景旋转（见第 7 节说明）。
+2. itch 的 HTML 上传没有“隐藏”开关，取消勾选后旧 Web 包会作为普通下载出现在下载区；要清掉只能删除该上传（本地 `builds/RCD-s10-a6a7b66-web.zip` 有备份）。
 2. `OUT` 与 `OFF` 仍共用出画镜头。
 3. 旧构建以隐藏而非删除的方式保留在 itch 后台。
