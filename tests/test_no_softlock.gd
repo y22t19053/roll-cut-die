@@ -82,7 +82,12 @@ static func _recover(h, tree, relay, use_cut: bool) -> void:
 			if label.is_visible_in_tree() and loc.STRINGS["frame.empty"].en in label.text:
 				hint = true
 		h.ok("empty CUT shows recovery hint", hint)
-		body.input_override = Vector2.DOWN
+		# The ejection now lands outside the opening the player was nearest to, so
+		# "walk back" means walking at the deck, not walking north. This is the
+		# invariant the safety net has to keep: any side, one direction, inside.
+		var target: Vector3 = relay.segments[relay.leg_room].start
+		var delta: Vector3 = target - body.global_position
+		body.input_override = Vector2(delta.x, delta.z).normalized()
 	# Allow the doorway distance at walking speed, acceleration, and the CUT slate.
 	var ticks := ceili((frame.WARN_SECONDS + 1.0) * Engine.physics_ticks_per_second)
 	for tick in ticks:
@@ -96,6 +101,8 @@ static func _recover(h, tree, relay, use_cut: bool) -> void:
 		if not body.frozen and absf(body.global_position.y - relay.segments[relay.leg_room].start.y) < 0.30:
 			break
 	var segment: Dictionary = relay.segments[relay.leg_room]
+	h.note("recover CUT=%s x=%.2f z=%.2f room=%d seams=[%.2f,%.2f] pass=%d" % [use_cut,
+		body.position.x, body.position.z, relay.leg_room, segment.start.x, segment.end.x, relay.room_pass])
 	h.eq("recovered within deadline (CUT=%s)" % use_cut, frame.state(), "IN")
 	# The relay pins the player's height instead of running gravity, so
 	# is_on_floor() is false for a resting player even in normal play. The

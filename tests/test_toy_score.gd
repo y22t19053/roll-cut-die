@@ -40,7 +40,7 @@ static func run(h, _tree = null) -> void:
 	var clean := Rules.run_score(12, 4, 0, 0, 60.0, true)
 	h.eq("a clean reel pays once", int(clean["total"]), int(acts["total"]) + Rules.SCORE_CLEAN)
 	var died := Rules.run_score(12, 4, 2, 0, 60.0, true)
-	h.eq("two deaths cost twice", int(died["total"]), int(clean["total"]) + 2 * Rules.SCORE_DEATH)
+	h.eq("death is a verb, not a fine: two deaths cost nothing", int(died["total"]), int(clean["total"]))
 	var cut := Rules.run_score(12, 4, 2, 1, 60.0, true)
 	h.eq("a spent cut costs once", int(cut["total"]), int(died["total"]) + Rules.SCORE_CUT)
 	h.ok("the parts add up to the total",

@@ -210,13 +210,12 @@ static func daily_played() -> bool:
 
 ## What a run is worth. Every term is something the player did, not something the
 ## game handed over: legs are takes actually taken, acts are sets that got signed,
-## a clean run pays once, and deaths and spent cuts are the only things that cost.
-## Time is free until the clock is out, so a careful run is never worth less than
-## a rushed one.
+## and spent cuts are the only thing that costs. Deaths are a stat and a verb:
+## they appear in the ledger and in the ending, but never in this number.
 const SCORE_LEG := 40
 const SCORE_ACT := 120
 const SCORE_CLEAN := 250
-const SCORE_DEATH := -80
+const SCORE_DEATH := 0
 const SCORE_CUT := -20
 const SCORE_GRACE := 480.0
 ## Per second past the grace window, rounded up by the int() truncation below.

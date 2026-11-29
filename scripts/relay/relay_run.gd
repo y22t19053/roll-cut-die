@@ -179,6 +179,10 @@ var _preview_ghosts: Array[Node3D] = []
 var _preview_point: Node3D
 var _mark_count := 0
 var _arrival_locked := false
+## Last tick's body position, so the finish line can be read as a swept segment.
+## Invalidated whenever the body is teleported, because a jump is not a walk.
+var _last_pos := Vector3.ZERO
+var _last_pos_valid := false
 var _next_sample := 0.0
 var _lamp := MeshInstance3D.new()
 var _hud := Label.new()
@@ -264,7 +268,10 @@ func _ready() -> void:
 	out_of_frame.bind(self)
 	add_child(out_of_frame)
 	out_of_frame.changed.connect(func(value: String) -> void:
-		if value == "WARN": _queue_teach("frame"))
+		if value == "WARN": _queue_teach("frame")
+		elif value == "OFF":
+			_hint("off_set", "你走出了布景。外面不是虚空，是后场：沿甲板外侧走，从任意缺口回去。",
+				"You are off set. This is the backlot, not the void: walk it and re-enter through any gap."))
 	desk = load("res://scripts/relay/cutting_desk.gd").new()
 	add_child(desk)
 	desk.picked.connect(_pick_card)
@@ -314,7 +321,12 @@ func _ready() -> void:
 		var bay: int = $Rooms.room_at(spawn)
 		spawn.y = $Rooms.floor_height(spawn, bay) + 0.05
 		if $Rooms.is_gantry(bay): spawn.y = float(_resume_at.get("y", spawn.y))
+		# A save written by an older build can name a room that no longer exists
+		# under that coordinate. Never hand a body a point in the dark: clamp it
+		# onto the deck it claims before the player is ever added to the tree.
+		spawn = $Rooms.deck_clamp(spawn)
 	player.teleport(spawn, float(_resume_at.get("facing", 0.0)))
+	_last_pos_valid = false
 	player.vertical_walk = $Rooms.is_gantry(_room_at())
 	player.roll_mode = Orbit
 	rig.name = "CameraRig"
@@ -449,15 +461,23 @@ func _start_leg(back: bool) -> void:
 			route.append(room_node.to_global(m) if room_node != null else m)
 		var near := entry
 		near.z += LANE
+		# The light sits just inside the line it is asking you to cross. Placed on
+		# the line itself it stood half in the wall and read as "no exit". The
+		# room's own plan knows how long this deck is; a gantry is not 9 m.
+		near.x = entry.x + 0.44
 		route.append(room_node.to_global(near) if room_node != null else near)
 	else:
 		for m: Vector3 in mids:
 			route.append(room_node.to_global(m) if room_node != null else m)
 		var far := exitp
 		far.z += -LANE
+		far.x = exitp.x - 0.44
 		route.append(room_node.to_global(far) if room_node != null else far)
 	cursor = 0
 	_arrival_locked = false
+	# A new leg is a new plane: never sweep a segment across the seam from where
+	# the last leg ended.
+	_last_pos_valid = false
 	phase = Mode.PLAY
 	player.vertical_walk = $Rooms.is_gantry(_room_at())
 	if player.vertical_walk: _queue_teach("gantry")
@@ -478,6 +498,12 @@ func _start_leg(back: bool) -> void:
 	_arm_mercy()
 	desk.clear_sheet()
 	_clear_killer_mark()
+	# The three verbs are the whole keyboard, and each one is taught at the moment
+	# it can first do something: M and C in the prologue, all three on the first
+	# real set, where a run can actually spend them.
+	if not _in_prologue():
+		_hint("verbs", "M 落点 · C 剪回 · X 报废这一条。X 会转布景，不扣分。",
+			"M MARK · C CUT · X write the take off. X turns the set and costs no score.")
 	score.resume_beds() # The room comes back with the new take.
 	score.set_family(str((segments.back() as Dictionary).get("kind", "")))
 	_spot_played = false
@@ -497,9 +523,17 @@ func _start_leg(back: bool) -> void:
 func _arm_mercy() -> void:
 	_inside.clear()
 	for g in _actors:
-		if g.global_position.distance_to(player.global_position) < Ghost.DANGER_RADIUS + Player.RADIUS + 0.06:
+		if _flat_distance(g.global_position, player.global_position) < Ghost.DANGER_RADIUS + Player.RADIUS + 0.06:
 			_inside[g.take_id] = true
 
+
+## Height is not contact: a ghost on the catwalk and a player under it are not
+## touching, and being killed by someone on another floor is the kind of death a
+## player cannot learn from. Death is a floor-plane question, the same one the
+## ring on the deck already draws.
+static func _flat_distance(a: Vector3, b: Vector3) -> float:
+	if absf(a.y - b.y) > 1.05: return INF
+	return Vector2(a.x - b.x, a.z - b.z).length()
 
 ## One line, once. The first minutes teach by naming what just happened.
 func _hint(key: String, zh: String, en: String) -> void:
@@ -762,7 +796,8 @@ func _restore(i: int) -> void:
 		elapsed += 0.011 # Preserve a jump instead of interpolating a long false walk.
 	var prop_state: Array = p.get("set_props", []) if p.leg == live.take_id else []
 	_props.restore_take(prop_state, _prop_film_room == segments.size() - 1, elapsed)
-	player.teleport(_clear_spot(p.pos), p.facing)
+	player.teleport($Rooms.deck_clamp(_clear_spot(p.pos)), p.facing)
+	_last_pos_valid = false
 	player.vertical_walk = $Rooms.is_gantry(_room_at())
 	rig.setup(player)
 	rig.restore_mark_motion(p)
@@ -854,6 +889,7 @@ func _build_tutorial_room() -> void:
 	if leg_event != "":
 		_hint("event_" + leg_event, _event_lines(leg_event, true), _event_lines(leg_event, false))
 	player.teleport(room.start, 0.0)
+	_last_pos_valid = false
 	desk.hide_draw()
 	score.set_family(str(plan["kind"]))
 	_start_leg(false)
@@ -907,7 +943,7 @@ func _clear_spot(pos: Vector3) -> Vector3:
 			var taken := false
 			for g in _actors:
 				if g.spent: continue
-				if g.global_position.distance_to(spot) < ghost_reach:
+				if _flat_distance(g.global_position, spot) < ghost_reach:
 					taken = true
 					break
 			if taken: continue
@@ -1287,6 +1323,7 @@ func _pick_card(i: int) -> void:
 	room_track_start = tracks.size()
 	room_pass = 0
 	player.teleport(room.start,player.facing)
+	_last_pos_valid = false
 	desk.hide_draw()
 	_save_run() # The door is taken: the next set starts where this one began.
 	_start_leg(false)
@@ -1372,6 +1409,13 @@ func _step_set_props() -> void:
 func _physics_process(dt: float) -> void:
 	# Cap the time a single physics tick can advance after a long stall.
 	dt = minf(dt, 0.05)
+	# Where the body was at the top of the last tick. The finish line is read
+	# against the segment between this sample and the next, so a tick that steps
+	# clean over the paint still counts and a teleport never does.
+	var prev_pos := _last_pos
+	var prev_ok := _last_pos_valid
+	_last_pos = player.global_position
+	_last_pos_valid = true
 	_notice_left = maxf(0.0, _notice_left - dt)
 	if _notice_left <= 0.0 and not _teach_queue.is_empty():
 		_teach(_teach_queue.pop_front())
@@ -1454,7 +1498,7 @@ func _physics_process(dt: float) -> void:
 			if leg_event.split(",", false).has("guide"): break
 			if int(g.get_meta("room", -1)) != leg_room: continue
 			if g.spent or g.strip_age < GRACE: continue
-			var d: float = g.global_position.distance_to(player.global_position)
+			var d: float = _flat_distance(g.global_position, player.global_position)
 			if _inside.get(g.take_id, false):
 				if d > reach + 0.25: _inside.erase(g.take_id)
 				continue
@@ -1475,9 +1519,23 @@ func _physics_process(dt: float) -> void:
 	# the set the finish line is no longer the same wall, and a world-axis test
 	# would count the crossing the moment the room moved.
 	var ri_now := leg_room
-	var inside: bool = here == leg_room and $Rooms.reached(player.global_position, ri_now, route[cursor])
+	# The last stop is a line, not a point: a body can stand beside the gate and
+	# be "close" to it all day. The plane at the mouth is what the paint means.
+	# "crossed between" is the same test done on the tick's segment, so a fast
+	# rush cannot step past the band between two samples.
+	var last_stop: bool = cursor == route.size() - 1
+	var inside: bool = false
+	if last_stop:
+		inside = $Rooms.crossed_line(player.global_position, ri_now, returning)
+		if not inside and prev_ok and prev_pos.distance_to(player.global_position) <= 1.6:
+			inside = $Rooms.crossed_between(prev_pos, player.global_position, ri_now, returning)
+	else:
+		inside = here == leg_room and $Rooms.reached(player.global_position, ri_now, route[cursor])
 	if not inside: _arrival_locked = false
 	if inside and not _arrival_locked:
+		# One crossing, one advance: the latch holds for as long as the body
+		# stays on the tape, so standing on the line does not walk the run.
+		_arrival_locked = true
 		cursor += 1
 		# Crossing is the one thing you do hundreds of times: it gets a mark, not
 		# a celebration. A short cool wash and a two-note gate answer.
@@ -1632,7 +1690,35 @@ func _hit(source: int) -> bool:
 		# after it, so the first thing a new player sees is where it happened.
 		_hint("first_death", "这一条废了。你被送回上一个落点，别的什么都不扣。",
 			"This take is wasted. You go back to the last mark, and nothing else is spent.")
+		_hint("write_off_taught", "想主动换布景就按 X：烧掉这一条，布景转半圈，不扣分。",
+			"Want the set turned? Press X to write this take off: half a turn, no penalty.")
 		_after_death()
+	return true
+
+
+## DIE is a verb: the player writes the take off on purpose. It runs the same
+## pipeline as a hit — one card, one death on the ledger, the set rebuilt under
+## you — but nobody killed you, no CUT is spent, and the run goes on from the
+## last MARK. The card is the price; the turned set is the reward.
+func _write_off() -> bool:
+	if _dying or _riding or phase != Mode.PLAY: return false
+	if slate.is_running() or _final_cut != null: return false
+	if out_of_frame.state() != "IN": return false
+	if anchors.is_empty(): return false
+	deaths += 1
+	_final_outtakes.append(FinalReel.relay_outtake(live, elapsed, "die", -1))
+	score.cue("stage_turn")
+	rig.add_shake(0.7)
+	fx.flash(Color("cfd6e0"), 0.20, 0.0, 0.22)
+	_punch()
+	_dying = true
+	_drop_photogram(player.global_position, player.facing)
+	_board_die()
+	desk.show_message(_death_line(-1))
+	_hold_until_board()
+	_hint("first_write_off", "主动报废：布景会转半圈，谜题跟着变。这不是失败。",
+		"Written off on purpose. The set turns half a round and the puzzle changes with it.")
+	_after_death()
 	return true
 
 
@@ -1676,7 +1762,7 @@ func _settle_sheet(won: bool) -> void:
 	var daily := _is_daily()
 	# One number, decided once, from the run's own record: how far, how clean,
 	# what it cost. Time is free until the clock is out.
-	score_info = Rules.run_score(run_legs, act, deaths, cuts_used, active_clock, deaths == 0)
+	score_info = Rules.run_score(run_legs, act, deaths, cuts_used, active_clock, cuts_used == 0)
 	score_info["craft_bonus"] = Craft.shoot(mark_stock, cut_stock, deaths)["bonus"]
 	var best: int = Rules.record_daily(int(score_info["total"])) if daily else 0
 	# The archive is the only thing that survives a run, so it has to be told the
@@ -1712,13 +1798,12 @@ func _draw_result_sheet() -> void:
 			% [Rules.daily_key(), int(score_info["total"]), maxi(best, int(score_info["total"]))])
 	else:
 		lines.append(_w("这一条值 %d 分", "THIS REEL IS WORTH %d") % int(score_info["total"]))
-	# The bill, in the same units the number was made of. A player who reads it can
-	# see which line they would have to change to score better, which is the only
-	# way a score is a reason to play a second time.
-	lines.append(_w("趟 %d×%d　节 %d×%d　死 −%d　剪 −%d",
-		"LEGS %d×%d   ACTS %d×%d   DEATHS −%d   CUTS −%d")
+	# The bill, in the same units the number was made of. Deaths are printed as a
+	# stat but carry no negative term: in this game dying is a verb, not a fine.
+	lines.append(_w("趟 %d×%d　节 %d×%d　死 %d（不扣分）　剪 −%d",
+		"LEGS %d×%d   ACTS %d×%d   DEATHS %d (free)   CUTS −%d")
 		% [int(score_info["legs"]), Rules.SCORE_LEG, int(score_info["acts"]), Rules.SCORE_ACT,
-			int(score_info["deaths"]) * -Rules.SCORE_DEATH, int(score_info["cuts"]) * -Rules.SCORE_CUT])
+			int(score_info["deaths"]), int(score_info["cuts"]) * -Rules.SCORE_CUT])
 	lines.append(_w("种子 %06X", "SEED %06X") % run_seed)
 	if rank_up >= 0:
 		lines.insert(0, _w("档案等级：%s", "ARCHIVE: %s") % Rules.archive_name(rank_up))
@@ -1861,8 +1946,13 @@ func _press(key: int) -> void:
 		else:
 			_open_pause()
 		return
-	# The board is talking. Nothing else gets a say until the clack has landed.
-	if slate.is_running(): return
+	# The board is talking. Nothing else gets a say until the clack has landed,
+	# but a verb pressed into that gap must not vanish: the player needs to know
+	# the key registered and the board is the reason it did not act yet.
+	if slate.is_running():
+		if phase == Mode.PLAY and key in [KEY_C, KEY_M, KEY_X]:
+			_show_notice(_w("等场记板落下。", "Wait for the clack."), 1.2)
+		return
 	if phase in [Mode.ITEM, Mode.PICK, Mode.ACT] and key >= KEY_1 and key <= KEY_3:
 		_pick_card(key-KEY_1)
 	elif phase in [Mode.DONE,Mode.LOST]:
@@ -1910,9 +2000,15 @@ func _press(key: int) -> void:
 			KEY_ESCAPE:
 				_open_pause()
 			KEY_C:
-				if out_of_frame.state() != "IN":
+				if out_of_frame.state() == "OUT":
 					out_of_frame.cut_back()
 					_refresh()
+					return
+				if out_of_frame.state() == "OFF":
+					_foley.play(Foley.DENY)
+					_notice = _w("布景外没有剪辑台。走进任意一个缺口，就回到棚里。",
+						"There is no cut desk off set. Walk back in through any gap.")
+					_notice_left = 2.5
 					return
 				_foley.play(Foley.INSPECT)
 				phase = Mode.CUT
@@ -1921,7 +2017,11 @@ func _press(key: int) -> void:
 				_show_preview()
 				_hint("cut_desk", "↑ ↓ 选一段，空格才花 CUT。看片不要钱。", "↑ ↓ to pick a strip. Looking is free; SPACE spends the CUT.")
 			KEY_M:
-				if out_of_frame.state() == "OUT": return
+				if out_of_frame.state() != "IN":
+					_foley.play(Foley.DENY)
+					_notice = _w("标记落不住：先回到甲板上。", "A mark will not hold off set. Get back on a deck first.")
+					_notice_left = 2.5
+					return
 				if mark_stock > 0:
 					mark_stock -= 1
 					_checkpoint(true)
@@ -1932,6 +2032,13 @@ func _press(key: int) -> void:
 					_foley.play(Foley.DENY)
 					_notice = _w("标记已用完。","No MARKs left.")
 				_notice_left = 2.5
+			KEY_X:
+				if _write_off(): return
+				if anchors.is_empty():
+					_foley.play(Foley.DENY)
+					_notice = _w("还没有落点。先按 M 钉一个，才能报废这一条。",
+						"No mark yet. Press M to plant one, then you can write this take off.")
+					_notice_left = 2.5
 	_refresh()
 
 ## The set is framed for 53 deg at 12 m, and every screen this ships to is held
@@ -1997,6 +2104,8 @@ func _act_light() -> void:
 
 ## The cause of a death, in one line, the way a set would say it out loud.
 func _death_line(source: int) -> String:
+	if source < 0:
+		return _w("你主动报废了这一条。布景转过去了。", "You wrote this take off on purpose. The set has turned.")
 	if source == 0:
 		return _w("推轨没有看见你。", "The dolly did not see you.")
 	if source == 2:

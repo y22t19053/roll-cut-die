@@ -2,6 +2,7 @@ extends Node3D
 ## Connected soundstages. Each seam is one continuous finish line.
 const LENGTH := 9.0
 const GantryRoom = preload("res://scripts/relay/gantry_room.gd")
+const GapMap = preload("res://scripts/relay/gap_map.gd")
 const GANTRY_SLOTS := [3, 7, 11, 15]
 const DECK := Color("514f50")
 const FLAT := Color("847362")
@@ -39,6 +40,8 @@ var _cap: Node3D
 var _inks := {}
 var _rooms: Array[Node3D] = []
 var _starts := PackedFloat32Array()
+var _kinds: Array[String] = []
+var _hands: Array[int] = []
 var _next_x := 0.0
 ## Per room: the dollies that sweep it, each {node, phase, period, amp}. A mod may
 ## add a second one, or take the room's only one away.
@@ -60,6 +63,53 @@ var _plans := {}
 var _spots := {}
 var _off_duty_crew: Dictionary = {}
 var _flicker_lamps: Dictionary = {}
+## The backlot is one plate under the whole row of stages. It is wide enough to
+## walk around a set, long enough for every bay, and fenced, so the outside is a
+## place with edges instead of an infinite coordinate.
+const BACKLOT_LENGTH := 240.0
+const BACKLOT_WIDTH := 44.0
+const BACKLOT_FENCE := 21.0
+
+func _ready() -> void:
+	_build_backlot()
+
+## The space outside the decks is not a void: it is the backlot the crew walks
+## between sets on. Built once, under every stage, so "leave through a gap" is a
+## place you can stand in and come back from instead of a fall into nothing.
+##
+## It hangs off the run scene, not off this node: rooms are addressed by child
+## index all over the codebase, and a floor that took index 0 would turn every
+## `get_child(leg)` into a slab.
+func _build_backlot() -> void:
+	var host: Node = get_parent() if get_parent() != null else self
+	var slab := MeshInstance3D.new()
+	slab.name = "Backlot"
+	var mesh := BoxMesh.new()
+	mesh.size = Vector3(BACKLOT_LENGTH, 0.24, BACKLOT_WIDTH)
+	slab.mesh = mesh
+	slab.position = Vector3(BACKLOT_LENGTH * 0.5 - 4.0, -0.135, 0.0)
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color("14161a")
+	mat.roughness = 1.0
+	slab.material_override = mat
+	# _ready can run while the parent is still setting up its children; adding now
+	# is refused by the engine and the floor silently never exists.
+	host.add_child.call_deferred(slab)
+	var body := StaticBody3D.new()
+	var cs := CollisionShape3D.new()
+	var shape := BoxShape3D.new()
+	shape.size = mesh.size
+	cs.shape = shape
+	body.add_child(cs)
+	slab.add_child(body)
+	var mid := BACKLOT_LENGTH * 0.5 - 4.0
+	_fence(slab, Vector3(mid, 0.5, -BACKLOT_FENCE), Vector3(BACKLOT_LENGTH, 1.0, 0.12))
+	_fence(slab, Vector3(mid, 0.5, BACKLOT_FENCE), Vector3(BACKLOT_LENGTH, 1.0, 0.12))
+	_fence(slab, Vector3(-4.0, 0.5, 0.0), Vector3(0.12, 1.0, BACKLOT_WIDTH))
+	_fence(slab, Vector3(BACKLOT_LENGTH - 4.0, 0.5, 0.0), Vector3(0.12, 1.0, BACKLOT_WIDTH))
+
+func _fence(root: Node3D, at: Vector3, size: Vector3) -> void:
+	_box(root, at, size, Color("1b1e22"), true)
 ## You are on the hook when you stand on the painted mark: the rig does the rest.
 func wire_at(world_pos: Vector3, room_index: int) -> bool:
 	if not _wires.has(room_index): return false
@@ -105,6 +155,38 @@ func room_at(world_pos: Vector3) -> int:
 func bays() -> int:
 	return _rooms.size()
 
+## Every opening this room exposes, in room-local coordinates. Topology lives in
+## GapMap; this only hands it the facts the builder already knows.
+func gaps(room_index: int) -> Array:
+	if room_index < 0 or room_index >= _rooms.size(): return []
+	var length := GantryRoom.LENGTH if is_gantry(room_index) else LENGTH
+	return GapMap.gaps_for(room_index, _kinds[room_index], _hands[room_index], _rooms.size(), length)
+
+func all_gaps() -> Array:
+	var out: Array = []
+	for i in _rooms.size():
+		out.append_array(gaps(i))
+	return out
+
+## Put a world point back on a deck. A save, a resume anchor or an old build can
+## hand us a coordinate that used to be a room and is now empty air; every
+## spawn path goes through here so "outside the set" is never a landing spot.
+## The point keeps its room and its side of the seam: only the overhang is cut.
+func deck_clamp(world_pos: Vector3, margin := 0.45) -> Vector3:
+	if _rooms.is_empty(): return world_pos
+	var bay := clampi(room_at(world_pos), 0, _rooms.size() - 1)
+	var room: Node3D = _rooms[bay]
+	var p: Vector3 = room.to_local(world_pos)
+	if is_gantry(bay):
+		p.x = clampf(p.x, margin, GantryRoom.LENGTH - margin)
+		p.z = clampf(p.z, -GantryRoom.HALF_WIDTH + margin, GantryRoom.HALF_WIDTH - margin)
+		p.y = clampf(p.y, 0.05, GantryRoom.DECK_TOP + 0.05)
+	else:
+		p.x = clampf(p.x, margin, LENGTH - margin)
+		p.z = clampf(p.z, -2.55, 2.55)
+		p.y = 0.05
+	return room.to_global(p)
+
 func is_gantry(room_index: int) -> bool:
 	return _plans.get(room_index, {}).get("kind") == GantryRoom.KIND
 
@@ -117,6 +199,8 @@ func append_room(kind: String, variant: int, mod := "", final := false, event :=
 	add_child(room)
 	_rooms.append(room)
 	_starts.append(_next_x)
+	_kinds.append(kind)
+	_hands.append(1 if posmod(variant,2)==0 else -1)
 	_next_x += GantryRoom.LENGTH if kind == GantryRoom.KIND else LENGTH
 	if kind == GantryRoom.KIND:
 		return _append_gantry(room, variant, mod, final, event)
@@ -348,7 +432,9 @@ func append_room(kind: String, variant: int, mod := "", final := false, event :=
 		# The two corner stops sit in the side lanes, clear of the glyph walls —
 		# the route goes down one side, across, and out, instead of straight on.
 		mids = [Vector3(2.60,.05,2.58), Vector3(6.40,.05,-2.58)]
-	_plans[_count] = {"entry": Vector3(0,.05,entry_z), "exit": Vector3(LENGTH,.05,exit_z), "mids": mids}
+	_plans[_count] = {"entry": Vector3(0,.05,entry_z), "exit": Vector3(LENGTH,.05,exit_z), "mids": mids,
+		# The painted span, so the crossing test and the picture are the same width.
+		"span": 2.1 if kind == "i" else 2.62}
 	_line(room,LENGTH,final,exit_z,2.1 if kind == "i" else 2.62)
 	for m: Vector3 in mids:
 		_line(room,float(m.x),false,float(m.z),1.1)
@@ -720,6 +806,94 @@ func reached(world_pos: Vector3, room_index: int, target_world: Vector3, tol := 
 		if tp.x > 0.0 and tp.x < GantryRoom.LENGTH: tol = minf(tol, 0.65)
 	return Vector2(lp.x, lp.z).distance_to(Vector2(tp.x, tp.z)) <= tol
 
+
+## Is this point on a deck at all? The room index alone is not enough: the deck
+## is a 9 x 6 plate (the gantry has its own footprint), and a body past its edge
+## is outside the set however close the nearest room's origin happens to be.
+## "Outside" has to be a fact the game can read, or the backlot and the void are
+## the same coordinate.
+func on_deck(world_pos: Vector3, margin := 0.0) -> bool:
+	if _rooms.is_empty(): return false
+	var bay := room_at(world_pos)
+	if bay < 0 or bay >= _rooms.size(): return false
+	var p: Vector3 = (_rooms[bay] as Node3D).to_local(world_pos)
+	if is_gantry(bay):
+		return p.x >= -margin and p.x <= GantryRoom.LENGTH + margin \
+			and absf(p.z) <= GantryRoom.HALF_WIDTH + margin
+	return p.x >= -margin and p.x <= LENGTH + margin and absf(p.z) <= 3.02 + margin
+
+## Did the body cross the painted line? The line is the plane at the mouth of the
+## room, not a circle around a point: a player standing a metre to the side of
+## the gate has not crossed it, and a player whose body is over the tape has.
+## `span` is the painted width and the body radius extends it, so the test and
+## the picture agree about where the line is. Middle stops keep using reached().
+##
+## The band around the paint is asymmetric on purpose. Behind the line (the side
+## you are walking into) a body counts for 1.2 m, because the deck on the far
+## side of a seam belongs to the next room and the room index flips the instant
+## the centre passes the wall. A test that stopped dead at the wall therefore
+## refused a player who had already stepped over the paint — reported as "I am
+## standing on the finish line and nothing happens". In front of the line the
+## band stays at one body radius: nothing fires before the body is over the tape.
+## The side of the gate is still the painted span, so passing the door outside
+## the opening never counts.
+const LINE_REACH := 0.45
+const LINE_PAST := 1.20
+
+func crossed_line(world_pos: Vector3, room_index: int, returning: bool, span := 2.62) -> bool:
+	if room_index < 0 or room_index >= _rooms.size(): return false
+	var room_plan: Dictionary = plan(room_index)
+	if room_plan.is_empty(): return false
+	if is_gantry(room_index):
+		var goal: Vector3 = room_plan["entry"] if returning else room_plan["exit"]
+		return reached(world_pos, room_index, (_rooms[room_index] as Node3D).to_global(goal))
+	var p: Vector3 = (_rooms[room_index] as Node3D).to_local(world_pos)
+	if p.y < -0.35 or p.y > 1.10: return false
+	var gate: Vector3 = room_plan["entry"] if returning else room_plan["exit"]
+	var painted: float = float(room_plan.get("span", span))
+	if absf(p.z - gate.z) > painted * 0.5 + 0.32: return false
+	var inside := p.x - gate.x
+	if returning: return inside <= LINE_REACH and inside >= -LINE_PAST
+	return inside >= -LINE_REACH and inside <= LINE_PAST
+
+## Crossings are not points. A tick that begins in front of the paint and ends
+## behind it never sampled the band, so a belt, a wire ride or one long frame
+## could walk a body through the line without the line noticing. This asks the
+## segment the body swept, and answers with the point where it meets the gate's
+## plane: same span, same height window, no extra width.
+func crossed_between(from_pos: Vector3, to_pos: Vector3, room_index: int, returning: bool, span := 2.62) -> bool:
+	if crossed_line(from_pos, room_index, returning, span): return true
+	if crossed_line(to_pos, room_index, returning, span): return true
+	if room_index < 0 or room_index >= _rooms.size(): return false
+	var room_plan: Dictionary = plan(room_index)
+	if room_plan.is_empty(): return false
+	var node: Node3D = _rooms[room_index]
+	if is_gantry(room_index):
+		var goal: Vector3 = node.to_global(room_plan["entry"] if returning else room_plan["exit"])
+		return _segment_near(from_pos, to_pos, goal, 1.35)
+	var a: Vector3 = node.to_local(from_pos)
+	var b: Vector3 = node.to_local(to_pos)
+	var gate: Vector3 = room_plan["entry"] if returning else room_plan["exit"]
+	var da := a.x - gate.x
+	var db := b.x - gate.x
+	if da * db > 0.0: return false # both ends on the same side of the plane
+	var painted: float = float(room_plan.get("span", span))
+	if absf(a.x - b.x) > 0.0001:
+		var t := da / (da - db)
+		var y := lerpf(a.y, b.y, t)
+		var z := lerpf(a.z, b.z, t)
+		if y >= -0.35 and y <= 1.10 and absf(z - gate.z) <= painted * 0.5 + 0.32:
+			return true
+	return false
+
+## Did the swept segment pass within `tol` of a world point? Used for the gantry,
+## whose last stop is a spot on the walkway rather than a painted plane.
+func _segment_near(a: Vector3, b: Vector3, target: Vector3, tol: float) -> bool:
+	var ab := b - a
+	var len2 := ab.length_squared()
+	if len2 <= 0.000001: return a.distance_to(target) <= tol
+	var t := clampf((target - a).dot(ab) / len2, 0.0, 1.0)
+	return (a + ab * t).distance_to(target) <= tol
 
 ## Did the player just reach the door this leg was pointed at? The light line and
 ## this test read the same plan, so a room whose exit sits off-axis needs no

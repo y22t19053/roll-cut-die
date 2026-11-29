@@ -113,6 +113,9 @@ static func run(h, tree = null) -> void:
 	h.ok("fixed camera current", frame._camera.current)
 	h.ok("follow disabled", not run.rig.is_physics_processing())
 	h.ok("distant ambience active", run.score._out_of_frame)
+	var local_out: Vector3 = frame._room.to_local(run.player.global_position)
+	h.ok("an ejection lands off the deck, not on it",
+		absf(local_out.z) > 2.94 or local_out.x < 0.0 or local_out.x > 9.0)
 	run.cut_stock = 0
 	var pos: Vector3 = run.player.global_position
 	run._press(KEY_C)

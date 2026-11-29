@@ -78,11 +78,14 @@ static func run(h, tree = null) -> void:
 	await tree.create_timer(0.15).timeout
 	h.ok("old recording keeps playing", ghost.playhead != before)
 	inst._start_leg(true)
-	inst.cursor = inst.route.size() - 1 # Old bay near the return seam used to finish.
+	# The last stop of this leg is the near mouth at world x 18. A body two metres
+	# short of it is still in the old bay and must not finish; a body on the tape
+	# must, and that half is pinned in test_finish_line.
+	inst.cursor = inst.route.size() - 1
 	var passes: int = inst.room_pass
 	var leg: int = inst.leg_room
 	var count: int = inst.tracks.size()
-	for x: float in [1.0, 4.5, 8.8, 9.1, 13.5, 17.8]:
+	for x: float in [1.0, 4.5, 8.8, 9.1, 13.5, 16.2]:
 		inst.player.teleport(Vector3(x, 0.05, 0), 0.7)
 		inst.grace = 0.0
 		inst._physics_process(0.1)

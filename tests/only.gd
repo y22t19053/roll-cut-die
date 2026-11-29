@@ -10,6 +10,7 @@ extends SceneTree
 const Harness = preload("res://tests/harness.gd")
 
 const MODULES := {
+	"out_of_frame": preload("res://tests/test_out_of_frame.gd"),
 	"touch_layout": preload("res://tests/test_touch_layout.gd"),
 	"camera": preload("res://tests/test_camera.gd"),
 	"ghost": preload("res://tests/test_ghost.gd"),
@@ -39,6 +40,10 @@ const MODULES := {
 	"resume_pace": preload("res://tests/test_resume_pace.gd"),
 	"difficulty": preload("res://tests/test_difficulty.gd"),
 	"text_language": preload("res://tests/test_text_language.gd"),
+	"write_off": preload("res://tests/test_write_off.gd"),
+	"gap_map": preload("res://tests/test_gap_map.gd"),
+	"transition_guard": preload("res://tests/test_transition_guard.gd"),
+	"finish_line": preload("res://tests/test_finish_line.gd"),
 }
 
 ## A dead _main (runtime error inside a module) never reaches quit(), and the
@@ -59,7 +64,7 @@ func _watchdog() -> void:
 	await create_timer(WATCHDOG_SECONDS).timeout
 	if _finished:
 		return
-	print("ONLY WATCHDOG: '%s' still running after %.0f s — a runtime error killed _main." % [_module, WATCHDOG_SECONDS])
+	print("ONLY WATCHDOG: '%s' still running after %.0f s - a runtime error killed _main." % [_module, WATCHDOG_SECONDS])
 	quit(3)
 
 

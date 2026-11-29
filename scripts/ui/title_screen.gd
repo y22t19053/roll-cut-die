@@ -22,6 +22,15 @@ const PAPER := Color("c8bfa8")
 const MODE_KEYS: Array[String] = ["relay.mode_novice", "relay.mode_expert", "relay.mode_master"]
 const MODE_EN: Array[String] = ["NOVICE", "EXPERT", "MASTER"]
 const MODE_ZH: Array[String] = ["场记 NOVICE", "剪辑师 EXPERT", "导演 MASTER"]
+## Two systems are parked, not deleted. The daily call never changed a rule the
+## player could see, and the mode picker asked for a decision before the first
+## take had taught anyone what the difference was. The parameters behind both
+## stay intact: flipping these back on restores the screens, not a rewrite.
+const SHOW_DAILY := false
+const SHOW_MODE_PICKER := false
+## The mode a first session actually plays. NOVICE is the designed default: six
+## marks, three cuts, and a grace retake, which is what the prologue teaches on.
+const DEFAULT_MODE := 0
 
 var settings_panel: SettingsPanel
 var stage: NightStage
@@ -249,6 +258,10 @@ func _build_call_sheet(zh: bool) -> void:
 
 
 func _build_difficulty(zh: bool) -> void:
+	if not SHOW_MODE_PICKER:
+		# Same screens, same balance data, one designed entry point.
+		Rules.selected_mode = DEFAULT_MODE
+		return
 	if not Rules.unlocked(Rules.selected_mode):
 		Rules.selected_mode = 0
 
@@ -314,6 +327,8 @@ func _mode_caption(zh: bool, mode: int) -> String:
 
 
 func _build_daily(zh: bool) -> void:
+	if not SHOW_DAILY:
+		return
 	var slip := PanelContainer.new()
 	slip.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var stock := UiKit.stock(Color("211f1c"), UiKit.RULE)
@@ -414,8 +429,8 @@ func _build_footer(zh: bool) -> void:
 		tools.add_child(item)
 	_focus_rows.append(buttons)
 
-	var hint := _print("WASD + ORBIT · M 落点 · C 剪回 · F2 语言" if zh
-		else "WASD + ORBIT · M MARK · C CUT · F2 LANGUAGE", 12, UiKit.DIM)
+	var hint := _print("WASD + ORBIT · M 落点 · C 剪回 · X 报废 · F2 语言" if zh
+		else "WASD + ORBIT · M MARK · C CUT · X DIE · F2 LANGUAGE", 12, UiKit.DIM)
 	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_body.add_child(hint)
 	if not FileAccess.file_exists(GameSession.PREFS_PATH):
